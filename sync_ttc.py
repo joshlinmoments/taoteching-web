@@ -73,6 +73,130 @@ def to_br(text):
             .replace('\r\n', '\n').replace('\r', '\n')
             .replace('\n', '<br>').replace('`', "'"))
 
+# ── Discussion formatter – auto-detects headings and Q&A ────────────────────
+
+_ZH_H_EXACT = frozenset({
+    '概覽', '概述',
+    '核心概念或理論', '核心概念與理論', '核心概念',
+    '提出的重要問題', '重要提問', '重要問題',
+    '重點摘要與學習目標', '重點摘要', '學習目標',
+    '相關問答', '問答',
+    '補充資源', '補充資源和後續閱讀',
+    '可行的後續步驟/作業', '行動步驟/作業', '行動步驟',
+    '後續步驟', '作業', '總結', '知道・道學讀書會',
+})
+_ZH_TOPIC_RE = re.compile(r'^主題[一二三四五六七八九十百\d]+[：:]')
+_ZH_Q_RE     = re.compile(
+    r'^(點傳師|講師)[：:]'
+    r'|^問[（(（][^）)）]*[）)）][：:]?'
+    r'|^問\s*[：:]'
+)
+_ZH_A_RE     = re.compile(
+    r'^(前賢[甲乙丙丁]?|學員|線上學員)[：:]'
+    r'|^答[（(（][^）)）]*[）)）][：:]?'
+    r'|^答\s*[：:]'
+)
+
+_EN_H_EXACT = frozenset({
+    'Overview', 'Key Takeaways', 'Discussion Highlights',
+    'Key Concepts or Theories', 'Important Questions Raised',
+    'Key Takeaways and Summary of Learning Objectives',
+    'Relevant Q&A', 'Supplementary Resources',
+    'Supplementary Resources and References',
+    'Key Points', 'Key Insights',
+    'The Discussion', 'The Dialogue', 'The Story',
+    'The Evolution', 'Historical Context',
+    'Beautiful Imagery', 'Memorable Exchange',
+    'The Insight', 'The Cycle', 'Conclusion',
+    'Organization',
+})
+_EN_CLASS_RE = re.compile(r'^Class \d+[：:]', re.I)
+_EN_TOPIC_RE = re.compile(r'^Topic \d+[：:]', re.I)
+_EN_Q_RE     = re.compile(r'^(Question|Q)\s*[：:]', re.I)
+_EN_A_RE     = re.compile(r'^(Answer|A)\s*[：:]', re.I)
+_EN_MASTER_RE = re.compile(r'^Master\b[^：:]*[：:]')
+_EN_PART_RE   = re.compile(r'^Participant\s*[A-Z]?\s*[：:]')
+
+
+def _disc_kind(s):
+    """Classify a single stripped line for discussion rendering."""
+    if not s:                              return 'blank',  s
+    if s.startswith('## '):               return 'h',      s[3:]
+    if s.startswith('### '):              return 'sh',     s[4:]
+    if s in _ZH_H_EXACT:                 return 'h',      s
+    if _ZH_TOPIC_RE.match(s):            return 'h',      s
+    if s in _EN_H_EXACT:                 return 'h',      s
+    if _EN_CLASS_RE.match(s):            return 'h',      s
+    if _EN_TOPIC_RE.match(s):            return 'h',      s
+    if _ZH_Q_RE.match(s):               return 'q',      s
+    if _ZH_A_RE.match(s):               return 'a',      s
+    if _EN_Q_RE.match(s):               return 'q',      s
+    if _EN_A_RE.match(s):               return 'a',      s
+    if _EN_MASTER_RE.match(s):          return 'q',      s
+    if _EN_PART_RE.match(s):            return 'a',      s
+    if s.startswith('- ') or s.startswith('• '):
+        return 'li', s[2:]
+    return 'body', s
+
+
+def to_br_disc(text):
+    """Render discussion notes as readable HTML with headings and Q&A blocks."""
+    lines = (normalize_cjk(text)
+             .replace('\r\n', '\n').replace('\r', '\n')
+             .replace('`', "'")
+             .split('\n'))
+    out = []
+    buf = []       # paragraph accumulator
+    in_list = False
+
+    def flush():
+        nonlocal in_list
+        if in_list:
+            out.append('</ul>')
+            in_list = False
+        if buf:
+            out.append('<div class="disc-p">' + '<br>'.join(buf) + '</div>')
+            buf.clear()
+
+    for raw in lines:
+        s = raw.strip()
+        kind, content = _disc_kind(s)
+        if kind == 'blank':
+            flush()
+        elif kind == 'h':
+            flush()
+            out.append(f'<div class="disc-h">{content}</div>')
+        elif kind == 'sh':
+            flush()
+            out.append(f'<div class="disc-sh">{content}</div>')
+        elif kind == 'q':
+            flush()
+            out.append(f'<div class="disc-q">{content}</div>')
+        elif kind == 'a':
+            flush()
+            out.append(f'<div class="disc-a">{content}</div>')
+        elif kind == 'li':
+            if buf:
+                flush()
+            if not in_list:
+                out.append('<ul class="disc-ul">')
+                in_list = True
+            out.append(f'<li>{content}</li>')
+        else:
+            if in_list:
+                flush()
+            buf.append(content)
+
+    flush()
+    return ''.join(out)
+
+def maybe_disc(text):
+    """Pass pre-rendered disc HTML through; otherwise render plain text."""
+    cleaned = normalize_cjk(text).replace('`', "'")
+    if '<div class="disc-' in cleaned:
+        return cleaned
+    return to_br_disc(text)
+
 def to_plain(text):
     """Strip all line breaks — for fields that should be a single paragraph."""
     return (normalize_cjk(text)
@@ -129,21 +253,34 @@ def parse_sheet(csv_text):
             'english':     to_br(first(COL_ENGLISH)),
             'chinese':     to_br(concat(COL_CHINESE, '\n')),
             'commentary':  to_plain(concat(COL_COMMENTARY, ' ')),
-            'discussion':    to_br(concat(COL_DISCUSSION, '\n\n')),
-            'en_discussion': to_br(concat(COL_EN_DISCUSSION, '\n\n')),
+            'discussion':    maybe_disc(concat(COL_DISCUSSION, '\n\n')),
+            'en_discussion': maybe_disc(concat(COL_EN_DISCUSSION, '\n\n')),
         }
 
     return result
 
 
 def update_field(html, ch_num, field, new_val):
-    pat = re.compile(
-        r'(num:\s*' + str(ch_num) + r'\b.*?' + re.escape(field) + r':\s*`)([^`]*)(`)',
-        re.DOTALL
-    )
-    def repl(m): return m.group(1) + new_val + m.group(3)
-    new_html, n = pat.subn(repl, html)
-    return new_html, n
+    # Scope replacement to within this chapter's block only.
+    start_pat = re.compile(r'num:\s*' + str(ch_num) + r'[,\s]')
+    next_pat  = re.compile(r'num:\s*' + str(ch_num + 1) + r'[,\s]')
+
+    m_start = start_pat.search(html)
+    if not m_start:
+        return html, 0
+    # Use compiled pattern .search(string, pos) — NOT re.search(pattern, string, pos)
+    # because re.search's 3rd arg is flags, not pos
+    m_next = next_pat.search(html, m_start.end())
+    slice_end = m_next.start() if m_next else len(html)
+
+    section = html[m_start.start():slice_end]
+    field_pat = re.compile(re.escape(field) + r':\s*`([^`]*)`')
+    def repl(m):
+        return field + ': `' + new_val + '`'
+    new_section, n = field_pat.subn(repl, section, count=1)
+    if n == 0:
+        return html, 0
+    return html[:m_start.start()] + new_section + html[slice_end:], n
 
 
 def main():
