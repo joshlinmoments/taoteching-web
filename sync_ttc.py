@@ -295,7 +295,7 @@ def main():
 
     for ch_num in sorted(sheet):
         data = sheet[ch_num]
-        for field in ('title', 'classical', 'english', 'chinese', 'commentary', 'discussion', 'en_discussion'):
+        for field in ('discussion', 'en_discussion'):
             val = data.get(field, '')
             if not val:
                 continue
