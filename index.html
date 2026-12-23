@@ -300,12 +300,16 @@
     .rl.now .il-primary, .slide-chinese .rl.now, .slide-english .rl.now { color: var(--teal); }
 
     /* ══ MOBILE ══ */
-    .ch-info-short { display: none; }
+    .ch-info-short, .tog-narrow { display: none; }
     @media (max-width: 900px) and (min-width: 641px) { #reader-font-label { display: none; } .rtb-left, .rtb-right, .view-toggles { gap: 14px; } #present-hint { display: none; } }
     @media (max-width: 640px) {
       #reader { height: 100dvh; }
       #btn-present, #l-btn-present { display: none !important; }
-      .view-toggles, #reader-font-label { display: none; }
+      /* Phones read, desktops edit: language order replaces the Edit button */
+      #btn-edit:not(.on), #rtog-cn, #rtog-en, .tog-wide, #reader-font-label { display: none; }
+      .tog-narrow { display: inline; }
+      .view-toggles { gap: 14px; }
+      .view-tog { padding: 9px 4px; }
       #reader-topbar { gap: 12px; }
       .rtb-left, .rtb-right { gap: 18px; }
       #reader-font-slider { width: 70px; }
@@ -486,8 +490,8 @@
         <button id="btn-toggle-sidebar" onclick="toggleSidebar()" title="Toggle sidebar">☰</button>
       </div>
       <div class="view-toggles">
-        <button class="view-tog on" id="rtog-cn-en" onclick="setReaderMode('cn-en')">中/En</button>
-        <button class="view-tog"    id="rtog-en-cn" onclick="setReaderMode('en-cn')">En/中</button>
+        <button class="view-tog on" id="rtog-cn-en" onclick="setReaderMode('cn-en')">中/<span class="tog-wide">En</span><span class="tog-narrow">英</span></button>
+        <button class="view-tog"    id="rtog-en-cn" onclick="setReaderMode('en-cn')"><span class="tog-wide">En</span><span class="tog-narrow">英</span>/中</button>
         <button class="view-tog"    id="rtog-cn"    onclick="setReaderMode('cn')">中</button>
         <button class="view-tog"    id="rtog-en"    onclick="setReaderMode('en')">En</button>
       </div>
