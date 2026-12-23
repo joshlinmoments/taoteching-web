@@ -428,6 +428,16 @@
     #present-slide .il-spacer { height: 1.2em; }
 
     /* ══ EDIT MODE ══ */
+    #conflict-panel { position:fixed; right:12px; bottom:12px; z-index:900; width:min(640px,calc(100vw - 24px)); background:#fff; border:1px solid var(--border); border-radius:6px; box-shadow:0 4px 18px rgba(0,0,0,0.18); font-size:13px; color:var(--text); }
+    #conflict-panel summary { cursor:pointer; padding:10px 14px; }
+    #conflict-panel button { padding:6px 12px; background:var(--teal); color:#fff; border:none; border-radius:3px; cursor:pointer; font-size:12px; }
+    .cf-body { max-height:60vh; overflow:auto; padding:0 14px 12px; }
+    .cf-top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    .cf-ch { border-top:1px solid var(--border); margin-top:10px; padding-top:8px; }
+    .cf-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .cf-cols > div { min-width:0; }
+    .cf-label { font-weight:bold; }
+    .cf-cols pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; max-height:200px; overflow:auto; background:var(--bg); padding:8px; margin:4px 0 6px; }
     .edit-form { background: var(--surface); border: 1px solid var(--border); border-top: none; }
     .edit-toolbar { position:sticky; top:0; z-index:20; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:9px 18px; background:#fff; border-bottom:2px solid var(--teal-pale); }
     .edit-save-btn { padding:6px 16px; background:var(--teal); color:#fff; border:none; border-radius:3px; cursor:pointer; font-family:'Spectral SC',serif; font-size:11px; letter-spacing:0.1em; transition:background 0.15s; }
@@ -1494,17 +1504,172 @@ let currentDis = 'zh';
 let discFocus = {};   // { zh: rowEl, en: rowEl }
 let discHistory = {}; // { zh: [...snapshots], en: [...] }
 
-function loadEditsFromStorage() {
+/* Edit storage. Only fields that differ from the published page are kept.
+   ttc-drafts-v2     { num: { field: { base, value } } }      not published yet
+   ttc-pending-v2    { num: { at, fields: { field: { bases, value } } } }  published, waiting for GitHub Pages
+   ttc-conflicts-v2  { num: { field: value } }                old copies the user must choose about */
+const EDIT_FIELDS = ['title','classical','english','chinese','commentary','discussion','en_discussion'];
+const FIELD_LABELS = { title:'英文篇名', classical:'中文篇名', english:'英文譯文', chinese:'中文原文', commentary:'白話注釋', discussion:'中文討論', en_discussion:'英文討論' };
+const PENDING_MS = 30 * 60 * 1000;
+const published = {}; // num -> field values as currently published
+let formStart = null; // { raw, form }: chapter and form values when the form opened
+
+function readStore(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem('ttc-edits-v1') || '{}');
-    Object.keys(saved).forEach(numStr => {
-      const num = parseInt(numStr);
-      const idx = chapters.findIndex(c => c.num === num);
-      if (idx >= 0) Object.assign(chapters[idx], saved[numStr]);
+    const v = JSON.parse(localStorage.getItem(key) || '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch(e) { return {}; }
+}
+function writeStore(key, obj) {
+  try {
+    if (Object.keys(obj).length) localStorage.setItem(key, JSON.stringify(obj));
+    else localStorage.removeItem(key);
+    return true;
+  } catch(e) { return false; }
+}
+function pickFields(ch) {
+  const o = {};
+  EDIT_FIELDS.forEach(f => { o[f] = ch[f] || ''; });
+  return o;
+}
+// Ignore differences in spacing and <br> style when comparing old copies
+function normField(v) {
+  return (v || '').replace(/<br\s*\/?>/gi, '<br>').replace(/\s+/g, ' ').replace(/ ?(<[^>]+>) ?/g, '$1').trim();
+}
+function changedFields(ch) {
+  const d = {};
+  EDIT_FIELDS.forEach(f => {
+    const base = published[ch.num][f], value = ch[f] || '';
+    if (value !== base) d[f] = { base, value };
+  });
+  return d;
+}
+function storeDraft(ch) {
+  const drafts = readStore('ttc-drafts-v2');
+  const d = changedFields(ch);
+  if (Object.keys(d).length) drafts[ch.num] = d; else delete drafts[ch.num];
+  return writeStore('ttc-drafts-v2', drafts);
+}
+
+function loadEditsFromStorage() {
+  chapters.forEach(ch => { published[ch.num] = pickFields(ch); });
+  const byNum = n => chapters.find(c => c.num === Number(n));
+  const conflicts = readStore('ttc-conflicts-v2');
+  const addConflict = (n, f, v) => { (conflicts[n] = conflicts[n] || {})[f] = v; };
+
+  // Just published, but this page may still be the older copy
+  const pending = readStore('ttc-pending-v2');
+  Object.keys(pending).forEach(n => {
+    const ch = byNum(n), p = pending[n];
+    if (!ch || Date.now() - p.at > PENDING_MS) { delete pending[n]; return; }
+    Object.keys(p.fields).forEach(f => {
+      if (p.fields[f].bases.includes(published[n][f])) ch[f] = published[n][f] = p.fields[f].value;
+      else delete p.fields[f];
     });
-  } catch(e) {}
+    if (!Object.keys(p.fields).length) delete pending[n];
+  });
+
+  // Unpublished drafts: show them unless the site has changed underneath
+  const drafts = readStore('ttc-drafts-v2');
+  Object.keys(drafts).forEach(n => {
+    const ch = byNum(n);
+    if (!ch) return;
+    Object.keys(drafts[n]).forEach(f => {
+      const d = drafts[n][f];
+      if (published[n][f] === d.value) { delete drafts[n][f]; return; }
+      if (published[n][f] === d.base) { ch[f] = d.value; return; }
+      addConflict(n, f, d.value);
+      delete drafts[n][f];
+    });
+    if (!Object.keys(drafts[n]).length) delete drafts[n];
+  });
+
+  // Old format kept whole chapters; keep a backup and ask about real differences
+  let legacy = null;
+  try { legacy = localStorage.getItem('ttc-edits-v1'); } catch(e) {}
+  if (legacy) {
+    const old = readStore('ttc-edits-v1');
+    Object.keys(old).forEach(n => {
+      if (!byNum(n) || !old[n]) return;
+      EDIT_FIELDS.forEach(f => {
+        const v = old[n][f];
+        if (typeof v === 'string' && normField(v) !== normField(published[n][f])) addConflict(n, f, v);
+      });
+    });
+  }
+
+  // A conflict is over once the site has the same text
+  Object.keys(conflicts).forEach(n => {
+    if (!byNum(n)) return;
+    Object.keys(conflicts[n]).forEach(f => {
+      if (normField(conflicts[n][f]) === normField(published[n][f])) delete conflicts[n][f];
+    });
+    if (!Object.keys(conflicts[n]).length) delete conflicts[n];
+  });
+
+  // Write conflicts first so nothing is dropped if storage is full
+  if (!writeStore('ttc-conflicts-v2', conflicts)) return;
+  writeStore('ttc-drafts-v2', drafts);
+  writeStore('ttc-pending-v2', pending);
+  if (legacy) {
+    try {
+      localStorage.removeItem('ttc-edits-v1');
+      localStorage.setItem('ttc-edits-v1-backup', legacy);
+    } catch(e) {}
+  }
 }
 loadEditsFromStorage();
+
+/* Panel for old copies that differ from the site. Only appears in a browser that has some. */
+function renderConflicts() {
+  const conflicts = readStore('ttc-conflicts-v2');
+  const nums = Object.keys(conflicts).filter(n => published[n]);
+  let panel = document.getElementById('conflict-panel');
+  if (!nums.length) { if (panel) panel.remove(); return; }
+  if (!panel) {
+    panel = document.createElement('details');
+    panel.id = 'conflict-panel';
+    document.body.appendChild(panel);
+  }
+  panel.innerHTML =
+    `<summary>這個瀏覽器有 ${nums.length} 章的舊暫存和網站不同（目前顯示網站版）</summary>` +
+    `<div class="cf-body">` +
+      `<div class="cf-top"><span>不確定時，請選網站版。</span><button onclick="resolveAllConflicts()">全部用網站版</button></div>` +
+      nums.map(n => `<div class="cf-ch"><strong>第 ${n} 章</strong>` +
+        Object.keys(conflicts[n]).map(f =>
+          `<details class="cf-field"><summary>${FIELD_LABELS[f]}</summary>` +
+            `<div class="cf-cols">` +
+              `<div><div class="cf-label">網站版</div><pre>${escHtml(conflictText(published[n][f]))}</pre><button onclick="resolveConflict(${n},'${f}',false)">用網站版</button></div>` +
+              `<div><div class="cf-label">我的暫存</div><pre>${escHtml(conflictText(conflicts[n][f]))}</pre><button onclick="resolveConflict(${n},'${f}',true)">用我的暫存</button></div>` +
+            `</div></details>`).join('') +
+      `</div>`).join('') +
+    `</div>`;
+}
+function conflictText(html) {
+  return (html || '').replace(/<br\s*\/?>|<\/div>/gi, '\n').replace(/<[^>]+>/g, '').trim() || '（空白）';
+}
+function resolveConflict(num, field, useMine) {
+  const conflicts = readStore('ttc-conflicts-v2');
+  if (!conflicts[num] || !(field in conflicts[num])) { renderConflicts(); return; }
+  if (useMine) {
+    const idx = chapters.findIndex(c => c.num === num);
+    const open = currentChIdx === idx;
+    if (editMode && open) saveCurrentEdit(); // keep what is typed in the form
+    chapters[idx][field] = conflicts[num][field];
+    if (!storeDraft(chapters[idx])) { alert('瀏覽器無法儲存草稿，請先匯出內容。'); return; }
+    if (open) renderChapter();
+  }
+  delete conflicts[num][field];
+  if (!Object.keys(conflicts[num]).length) delete conflicts[num];
+  writeStore('ttc-conflicts-v2', conflicts);
+  renderConflicts();
+}
+function resolveAllConflicts() {
+  if (!confirm('全部改用網站版，並刪除清單上的舊暫存？')) return;
+  writeStore('ttc-conflicts-v2', {});
+  renderConflicts();
+}
+setTimeout(renderConflicts, 0);
 let sidebarBuilt = false;
 
 /* ══════════════════════════════════════
@@ -1915,6 +2080,7 @@ function renderChapter() {
         `<div class="edit-toolbar">` +
           `<button class="edit-save-btn" onclick="saveCurrentEdit()">✓ Save</button>` +
           `<button class="publish-btn" id="btn-publish" onclick="publishToGitHub()">🌐 Publish</button>` +
+          `<button class="edit-export-btn" id="btn-discard" onclick="discardDraft()" style="display:none">↺ 放棄草稿</button>` +
           `<span class="publish-status" id="publish-status"></span>` +
           `<span class="edit-saved-msg" id="edit-saved-msg">Saved!</span>` +
           `<button class="edit-export-btn" onclick="showExport()" style="margin-left:auto">⬇ Export JS</button>` +
@@ -1987,7 +2153,11 @@ function renderChapter() {
 
   view.innerHTML = header + (editMode ? editForm : textSecs + cmtSec + disSec);
   document.querySelector('.reader-inner').classList.toggle('edit-active', editMode);
-  if (editMode) { initEditPairs(ch); initDiscEditors(ch); }
+  if (editMode) {
+    initEditPairs(ch); initDiscEditors(ch);
+    formStart = { raw: pickFields(ch), form: collectForm() };
+    updateDraftBtn(ch);
+  }
   document.getElementById('reader-content').scrollTop = 0;
 
   document.getElementById('reader-ch-info').innerHTML =
@@ -2122,39 +2292,51 @@ function updateRowNums() {
   });
 }
 
+// Read the open form without changing anything
+function collectForm() {
+  const val = id => document.getElementById(id)?.value || '';
+  const cnParts = [], enParts = [];
+  document.querySelectorAll('#edit-pairs-body .edit-pair-row').forEach(row => {
+    cnParts.push((row.querySelector('.edit-cn-cell')?.value || '').trim());
+    enParts.push((row.querySelector('.edit-en-cell')?.value || '').trim());
+  });
+  return {
+    title: val('edit-title').trim(),
+    classical: val('edit-classical').trim(),
+    english: trimEdgeEmpties(enParts).join('<br>'),
+    chinese: trimEdgeEmpties(cnParts).join('<br>'),
+    commentary: taToHtml(val('edit-commentary')),
+    discussion: collectDiscHtml('disc-edit-zh'),
+    en_discussion: collectDiscHtml('disc-edit-en')
+  };
+}
+
 function saveCurrentEdit() {
   const ch = chapters[currentChIdx];
+  if (!formStart || !document.getElementById('edit-pairs-body')) return;
+  const form = collectForm();
+  // A field the user did not touch keeps its exact original value
+  EDIT_FIELDS.forEach(f => { ch[f] = form[f] === formStart.form[f] ? formStart.raw[f] : form[f]; });
 
-  const classicalEl = document.getElementById('edit-classical');
-  const titleEl = document.getElementById('edit-title');
-  if (classicalEl) ch.classical = classicalEl.value.trim();
-  if (titleEl) ch.title = titleEl.value.trim();
-
-  const body = document.getElementById('edit-pairs-body');
-  if (body) {
-    const cnParts = [], enParts = [];
-    body.querySelectorAll('.edit-pair-row').forEach(row => {
-      const cnV = (row.querySelector('.edit-cn-cell')?.value || '').trim();
-      const enV = (row.querySelector('.edit-en-cell')?.value || '').trim();
-      cnParts.push(cnV); enParts.push(enV);
-    });
-    ch.chinese = trimEdgeEmpties(cnParts).join('<br>');
-    ch.english = trimEdgeEmpties(enParts).join('<br>');
+  if (!storeDraft(ch)) {
+    setPublishStatus('✕ 瀏覽器無法儲存草稿，請直接 Publish 或 Export。', 'err');
+    return;
   }
-
-  const cmtEl = document.getElementById('edit-commentary');
-  if (cmtEl) ch.commentary = taToHtml(cmtEl.value);
-  ch.discussion    = collectDiscHtml('disc-edit-zh');
-  ch.en_discussion = collectDiscHtml('disc-edit-en');
-
-  try {
-    const saved = JSON.parse(localStorage.getItem('ttc-edits-v1') || '{}');
-    saved[ch.num] = { title: ch.title, classical: ch.classical, english: ch.english, chinese: ch.chinese, commentary: ch.commentary, discussion: ch.discussion, en_discussion: ch.en_discussion };
-    localStorage.setItem('ttc-edits-v1', JSON.stringify(saved));
-  } catch(e) {}
-
+  updateDraftBtn(ch);
   const msg = document.getElementById('edit-saved-msg');
   if (msg) { msg.classList.add('show'); setTimeout(() => msg.classList.remove('show'), 2000); }
+}
+
+function updateDraftBtn(ch) {
+  const btn = document.getElementById('btn-discard');
+  if (btn) btn.style.display = Object.keys(changedFields(ch)).length ? '' : 'none';
+}
+function discardDraft() {
+  const ch = chapters[currentChIdx];
+  if (!confirm(`放棄第 ${ch.num} 章還沒發布的修改，回到網站版？`)) return;
+  Object.assign(ch, published[ch.num]);
+  storeDraft(ch);
+  renderChapter();
 }
 
 function showExport() {
@@ -2214,36 +2396,38 @@ function base64ToUtf8(b64) {
   return decodeURIComponent(escape(atob(b64.replace(/\n/g, ''))));
 }
 
-function generateChBlock(ch) {
-  const esc = s => (s || '').replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
-  const fields = ['title','classical','english','chinese','commentary','discussion','en_discussion'];
-  let block = `  {\n    num: ${ch.num},\n`;
-  fields.forEach(f => { if (ch[f]) block += `    ${f}: \`${esc(ch[f])}\`,\n`; });
-  block += `  },`;
-  return block;
+function escTpl(s) {
+  return (s || '').replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
 }
 
-function replaceChapterInHtml(html, ch) {
-  const N = ch.num;
-  const startMarker = `\n  {\n    num: ${N},`;
+// Position of one chapter object in the page source, or null
+function findChapterBlock(html, num) {
+  const startMarker = `\n  {\n    num: ${num},`;
   const markerPos = html.indexOf(startMarker);
   if (markerPos < 0) return null;
-  const blockStart = markerPos + 1; // skip leading \n
-
-  // Scan forward tracking template literal depth to find end of block
-  let pos = markerPos + startMarker.length;
   let inTpl = false;
-  let end = -1;
-  while (pos < html.length - 1) {
-    if (html[pos] === '`') { inTpl = !inTpl; }
-    if (!inTpl) {
-      if (html.slice(pos, pos + 5) === '\n  },') { end = pos + 5; break; }
-      if (html.slice(pos, pos + 4) === '\n  }' && !/,/.test(html[pos + 4])) { end = pos + 4; break; }
-    }
-    pos++;
+  for (let pos = markerPos + startMarker.length; pos < html.length; pos++) {
+    if (html[pos] === '\\') { pos++; continue; }
+    if (html[pos] === '`') inTpl = !inTpl;
+    else if (!inTpl && html.startsWith('\n  }', pos)) return { start: markerPos + 1, end: pos + 4 };
   }
-  if (end < 0) return null;
-  return html.slice(0, blockStart) + generateChBlock(ch) + html.slice(end);
+  return null;
+}
+// Evaluate a chapter object exactly as the page itself would
+function parseChapterBlock(block) {
+  return pickFields(new Function('return (' + block + ')')());
+}
+// Rewrite only the given fields; everything else stays byte for byte
+function replaceFieldsInBlock(block, values) {
+  Object.keys(values).forEach(f => {
+    const line = `    ${f}: \`${escTpl(values[f])}\`,`;
+    const re = new RegExp('^    ' + f + ': `(?:[^`\\\\]|\\\\[\\s\\S])*`,?', 'gm');
+    const last = [...block.matchAll(re)].pop(); // with duplicate keys the last one wins
+    block = last
+      ? block.slice(0, last.index) + line + block.slice(last.index + last[0].length)
+      : block.slice(0, -4) + '\n' + line + '\n  }';
+  });
+  return block;
 }
 
 async function publishToGitHub() {
@@ -2255,16 +2439,26 @@ async function publishToGitHub() {
 
   // Auto-save first
   saveCurrentEdit();
+  const chIdx = currentChIdx;
+  const ch = chapters[chIdx];
+  const changes = changedFields(ch);
+  const fields = Object.keys(changes);
+  if (!fields.length) {
+    setPublishStatus('沒有修改，不需要發布。', 'ok');
+    return;
+  }
 
   const btn = document.getElementById('btn-publish');
+  const formEl = document.querySelector('.edit-form');
   if (btn) btn.disabled = true;
+  if (formEl) formEl.inert = true; // no typing while the request is running
   setPublishStatus('Fetching file…');
 
   try {
     const apiBase = `https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`;
     const headers = { 'Authorization': `token ${token}`, 'Accept': 'application/vnd.github.v3+json' };
 
-    const getRes = await fetch(apiBase, { headers });
+    const getRes = await fetch(apiBase, { headers, cache: 'no-store' });
     if (!getRes.ok) {
       if (getRes.status === 401) {
         clearGHToken();
@@ -2276,23 +2470,62 @@ async function publishToGitHub() {
     const sha = fileData.sha;
     const currentHtml = base64ToUtf8(fileData.content);
 
-    setPublishStatus('Updating chapter…');
-    const ch = chapters[currentChIdx];
-    const newHtml = replaceChapterInHtml(currentHtml, ch);
-    if (!newHtml) throw new Error('Could not locate chapter in file — structure may have changed.');
+    const loc = findChapterBlock(currentHtml, ch.num);
+    if (!loc) throw new Error('Could not locate chapter in file — structure may have changed.');
+    const block = currentHtml.slice(loc.start, loc.end);
+    const remote = parseChapterBlock(block);
 
-    const putRes = await fetch(apiBase, {
-      method: 'PUT',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: `Edit ch${ch.num}: ${ch.title || ''} via website editor`,
-        content: utf8ToBase64(newHtml),
-        sha
-      })
+    // Someone may have changed the same field since this page was loaded
+    const clash = fields.filter(f => remote[f] !== changes[f].base && remote[f] !== changes[f].value);
+    if (clash.length && !confirm(
+      `第 ${ch.num} 章的「${clash.map(f => FIELD_LABELS[f]).join('、')}」在網站上已有更新的版本。\n\n` +
+      `按「確定」用你的版本蓋過去；按「取消」先不發布，草稿會保留。`)) {
+      throw new Error('已取消，草稿仍保留。重新整理後可比較兩個版本。');
+    }
+
+    setPublishStatus('Updating chapter…');
+    const values = {};
+    fields.forEach(f => { values[f] = changes[f].value; });
+    const merged = { ...remote, ...values };
+    const newBlock = replaceFieldsInBlock(block, values);
+    const check = parseChapterBlock(newBlock);
+    if (EDIT_FIELDS.some(f => check[f] !== merged[f])) throw new Error('內容檢查失敗，沒有發布。');
+
+    if (newBlock !== block) {
+      const newHtml = currentHtml.slice(0, loc.start) + newBlock + currentHtml.slice(loc.end);
+      const putRes = await fetch(apiBase, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Edit ch${ch.num}: ${merged.title} via website editor`,
+          content: utf8ToBase64(newHtml),
+          sha
+        })
+      });
+      if (!putRes.ok) {
+        const err = await putRes.json().catch(() => ({}));
+        throw new Error(err.message || `GitHub write error ${putRes.status}`);
+      }
+    }
+
+    // Published: drop the draft, and bridge the gap until GitHub Pages serves the new page
+    const before = published[ch.num];
+    const pending = readStore('ttc-pending-v2');
+    const entry = { at: Date.now(), fields: (pending[ch.num] || {}).fields || {} };
+    EDIT_FIELDS.forEach(f => {
+      if (merged[f] === before[f]) return;
+      const earlier = entry.fields[f];
+      entry.fields[f] = { bases: [...(earlier ? earlier.bases : []), before[f]], value: merged[f] };
     });
-    if (!putRes.ok) {
-      const err = await putRes.json().catch(() => ({}));
-      throw new Error(err.message || `GitHub write error ${putRes.status}`);
+    pending[ch.num] = entry;
+    writeStore('ttc-pending-v2', pending);
+    const othersChanged = EDIT_FIELDS.some(f => !values.hasOwnProperty(f) && merged[f] !== before[f]);
+    published[ch.num] = merged;
+    Object.assign(ch, merged);
+    storeDraft(ch);
+    if (currentChIdx === chIdx) {
+      if (othersChanged) renderChapter(); // show fields that were newer on the site
+      else updateDraftBtn(ch);
     }
 
     setPublishStatus('✓ Published! Live in ~1 min.', 'ok');
@@ -2300,6 +2533,7 @@ async function publishToGitHub() {
     setPublishStatus('✕ ' + e.message, 'err');
   } finally {
     if (btn) btn.disabled = false;
+    if (formEl) formEl.inert = false;
   }
 }
 
