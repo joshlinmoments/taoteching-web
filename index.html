@@ -2129,6 +2129,8 @@ function makePairRow(num, cn, en) {
 
 function onPairCellKeydown(e) {
   if (e.key !== 'Enter' || e.shiftKey) return;
+  // Enter that confirms IME text must not split the row (Safari only reports keyCode 229)
+  if (e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
   const ta = e.target;
   const row = ta.closest('.edit-pair-row');
